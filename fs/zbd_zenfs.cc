@@ -765,7 +765,8 @@ IOStatus ZonedBlockDevice::GetBestOpenZoneMatch(
 int global_clock = 0;
 // Allocate只需要传入一个file_lifetime即可
 IOStatus ZonedBlockDevice::GetBestOpenZoneMatch(
-    uint64_t new_lifetime_, int new_type, Env::WriteLifeTimeHint file_lifetime,
+    uint64_t new_lifetime_, int new_type,
+    Env::WriteLifeTimeHint /*file_lifetime*/,
     unsigned int *best_diff_out, Zone **zone_out, int flag, int flag2, std::vector<uint64_t> overlap_zone_list,
     uint32_t min_capacity) {
   unsigned int best_diff = LIFETIME_DIFF_NOT_GOOD;
@@ -1008,7 +1009,9 @@ void ZonedBlockDevice::OpenNewZone(Zone **tmp_zone, Env::WriteLifeTimeHint file_
 }
 IOStatus ZonedBlockDevice::AllocateIOZone(Env::WriteLifeTimeHint file_lifetime,
                                           IOType io_type, Zone **out_zone,
-                                          uint64_t new_lifetime, int new_type, std::vector<uint64_t> overlap_zone_list, int level) {
+                                          uint64_t new_lifetime, int new_type,
+                                          std::vector<uint64_t> /*overlap_zone_list*/,
+                                          int level) {
   
   printf("AllocateIOZone::Before t_id=%d deletion_timeitZ=%ld new_type=%d active=%ld max_open_zone=%d\n", gettid(),new_lifetime, new_type, active_io_zones_.load(), max_nr_active_io_zones_);
   

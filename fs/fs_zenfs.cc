@@ -357,8 +357,9 @@ void ZenFS::MyGCWorker() {
     sort(snapshot.zones_.begin(), snapshot.zones_.end(),
       [](ZoneSnapshot& a, ZoneSnapshot& b) {
         if (a.capacity == 0 && b.capacity == 0) {
-          return (100 - 100 * a.used_capacity / a.max_capacity) >
-                (100 - 100 * b.used_capacity / b.max_capacity);
+          uint64_t ga = (a.max_capacity == 0) ? 0 : (100 - 100 * a.used_capacity / a.max_capacity);
+          uint64_t gb = (b.max_capacity == 0) ? 0 : (100 - 100 * b.used_capacity / b.max_capacity);
+          return ga > gb;
         } else {
           return a.capacity < b.capacity;
         }

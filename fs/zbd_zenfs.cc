@@ -413,17 +413,24 @@ void ZonedBlockDevice::LogGarbageInfo() {
       continue;
     }
 
-    double garbage_rate =
-        double(z->wp_ - z->start_ - z->used_capacity_) /
-        z->max_capacity_;  // 这个rate越高，表示未使用的空间越多
-    if (garbage_rate < 0) {
+    // used_capacity_ 和 wp 分属不同线程更新。used 一旦大于已写长度，
+    // 无符号减法会绕回接近 2^64，idx 会落到 zone_gc_stat[12] 之外，直接 SIGSEGV。
+    uint64_t used = z->used_capacity_.load();
+    uint64_t written = (z->wp_ >= z->start_) ? (z->wp_ - z->start_) : 0;
+    double garbage_rate = 0;
+    if (z->max_capacity_ == 0 || used > written) {
       printf(
-          "ERROR:garbage_rate<=0 zone_id=%ld wp=%ld start=%ld "
-          "used_capacity=%ld max_capacity=%ld\n",
-          z->id, z->wp_, z->start_, z->used_capacity_.load(), z->max_capacity_);
+          "ERROR:garbage_rate invalid zone_id=%ld wp=%ld start=%ld "
+          "written=%ld used_capacity=%ld max_capacity=%ld\n",
+          z->id, z->wp_, z->start_, written, used, z->max_capacity_);
+    } else {
+      garbage_rate = double(written - used) / double(z->max_capacity_);
     }
-    assert(garbage_rate >= 0);
+    if (garbage_rate < 0) garbage_rate = 0;
+    if (garbage_rate > 1) garbage_rate = 1;
     int idx = int((garbage_rate + 0.1) * 10);
+    if (idx < 0) idx = 0;
+    if (idx > 11) idx = 11;
     zone_gc_stat[idx]++;
 
     z->Release();

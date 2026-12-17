@@ -41,7 +41,7 @@ const int ZoneNumber = 200;
 //gc with compensation: 1 1 3
 const int ENABLE_PRECOMPACTION = 1; 
 const double GC_THRESHOLD = 1;
-const int ENABLE_LIMIT_LEVEL = 3;
+const int ENABLE_LIMIT_LEVEL = 0;
 
 const int T = 100;
 

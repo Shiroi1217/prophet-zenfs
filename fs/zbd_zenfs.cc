@@ -28,6 +28,7 @@
 #include <vector>
 
 #include "fs_zenfs.h"
+#include "prophet_trace.h"
 #include "rocksdb/env.h"
 #include "rocksdb/io_status.h"
 #include "snapshot.h"
@@ -505,7 +506,7 @@ IOStatus ZonedBlockDevice::AllocateMetaZone(Zone **out_meta_zone) {
 }
 
 // 注意这个api
-IOStatus ZonedBlockDevice::ResetUnusedIOZones() {
+IOStatus ZonedBlockDevice::ResetUnusedIOZones(bool log_zero_valid_reset) {
   if (DISABLE_RESET == true) return IOStatus::OK();
   for (const auto z : io_zones) {
     if (z->Acquire()) {
@@ -513,6 +514,7 @@ IOStatus ZonedBlockDevice::ResetUnusedIOZones() {
         printf("Reset zone_id=%ld capacity=%ld used_capacity=%ld HINT=%d level=%d type=%d L=%ld R=%ld\n", 
         z->id, z->capacity_, z->used_capacity_.load(), z->lifetime_, z->level, z->lifetime_type, z->min_lifetime, z->max_lifetime);
         bool full = z->IsFull();
+        uint64_t zone_id = z->id;
         IOStatus reset_status = z->Reset();
         reset_zone_num++;
         z->prediction_lifetime_list.clear();
@@ -522,6 +524,10 @@ IOStatus ZonedBlockDevice::ResetUnusedIOZones() {
         if (!reset_status.ok()) return reset_status;
         if (!release_status.ok()) return release_status;
         if (!full) PutActiveIOZoneToken();
+        // 有效数据已经是 0，没有迁移。迁移之后 used_capacity 才变 0 的 Reset 不记。
+        if (log_zero_valid_reset && zenfs_ != nullptr) {
+          zenfs_->LogZeroValidReset(zone_id);
+        }
       } else {
         IOStatus release_status = z->CheckRelease();
         if (!release_status.ok()) return release_status;

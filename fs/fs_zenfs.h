@@ -14,6 +14,8 @@ namespace fs = filesystem_utility;
 namespace fs = std::filesystem;
 #endif
 
+#include <chrono>
+#include <map>
 #include <memory>
 #include <thread>
 
@@ -155,6 +157,14 @@ class ZenFS : public FileSystemWrapper {
 
   std::unique_ptr<std::thread> gc_worker_ = nullptr;
   bool run_gc_worker_ = true;
+
+  // 测试开始时间（Mount 结束），供 PROPHET_GC / PROPHET_RESET 打点。
+  std::chrono::steady_clock::time_point test_start_time_{};
+  bool test_start_time_set_ = false;
+  uint64_t gc_operation_count_ = 0;
+  std::map<uint64_t, uint64_t> gc_zone_migrate_bytes_;
+  std::map<uint64_t, uint64_t> gc_zone_id_by_start_;
+  bool gc_zone_migrate_active_ = false;
 
   struct ZenFSMetadataWriter : public MetadataWriter {
     ZenFS* zenFS;
@@ -356,6 +366,11 @@ class ZenFS : public FileSystemWrapper {
   IOStatus GetFileModificationTime(const std::string& fname,
                                    const IOOptions& options, uint64_t* mtime,
                                    IODebugContext* dbg) override;
+
+  // 相对 Mount 结束时刻的秒数，供 PROPHET_GC / PROPHET_GC_ZONE / PROPHET_RESET 打点。
+  double TestElapsedSeconds() const;
+  void LogZeroValidReset(uint64_t zone_id);
+  void LogProphetGC(uint64_t gc_bytes_before, size_t zones);
 
   // The directory structure is stored in the aux file system
 

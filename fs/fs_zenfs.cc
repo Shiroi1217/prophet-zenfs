@@ -7,6 +7,7 @@
 #if !defined(ROCKSDB_LITE) && defined(OS_LINUX)
 
 #include "fs_zenfs.h"
+#include "prophet_trace.h"
 
 #include <dirent.h>
 #include <errno.h>
@@ -16,6 +17,7 @@
 #include <string.h>
 #include <unistd.h>
 
+#include <cstdio>
 #include <iostream>
 #include <set>
 #include <sstream>
@@ -273,6 +275,7 @@ ZenFS::ZenFS(ZonedBlockDevice* zbd, std::shared_ptr<FileSystem> aux_fs,
   Info(logger_, "ZenFS initializing");
   next_file_id_ = 1;
   metadata_writer_.zenFS = this;
+  zbd_->SetZenFS(this);
 }
 
 ZenFS::~ZenFS() {
@@ -345,6 +348,8 @@ void ZenFS::MyGCWorker() {
       running = 1;
     }
     if(!running) continue;
+    gc_operation_count_++;
+    uint64_t gc_bytes_before = zbd_->GetGCBytesWritten();
     options.zone_ = 1;
     options.zone_file_ = 1;
     options.log_garbage_ = 1;
@@ -477,7 +482,19 @@ void ZenFS::MyGCWorker() {
         if (tot == K) break;
       }
     }
-    if(PreCompaction) continue;
+    gc_zone_migrate_bytes_.clear();
+    gc_zone_id_by_start_.clear();
+    for (const auto& zone : snapshot.zones_) {
+      if (migrate_zones_start.find(zone.start) != migrate_zones_start.end()) {
+        gc_zone_migrate_bytes_[zone.start] = 0;
+        gc_zone_id_by_start_[zone.start] = zone.id;
+      }
+    }
+    gc_zone_migrate_active_ = true;
+    if(PreCompaction) {
+      LogProphetGC(gc_bytes_before, migrate_zones_start.size());
+      continue;
+    }
 
     std::vector<ZoneExtentSnapshot*> migrate_exts;
     for (auto& ext : snapshot.extents_) {
@@ -582,6 +599,18 @@ void ZenFS::MyGCWorker() {
         total_extents += migrate_exts.size();
       }
     }
+
+    // 选区时有效数据已经是 0 的 Zone，Reset 后记为零迁移 Reset。
+    // 迁移之后才变成 0 的 Zone 不记。
+    for (const auto& zone : snapshot.zones_) {
+      if (migrate_zones_start.find(zone.start) == migrate_zones_start.end()) {
+        continue;
+      }
+      if (zone.used_capacity == 0) {
+        LogZeroValidReset(zone.id);
+      }
+    }
+    LogProphetGC(gc_bytes_before, migrate_zones_start.size());
   }
 }
 
@@ -1156,7 +1185,7 @@ IOStatus ZenFS::DeleteDirRecursive(const std::string& d,
     std::lock_guard<std::mutex> lock(files_mtx_);
     s = DeleteDirRecursiveNoLock(d, options, dbg);
   }
-  if (s.ok()) s = zbd_->ResetUnusedIOZones();
+  if (s.ok()) s = zbd_->ResetUnusedIOZones(true);
   return s;
 }
 
@@ -1212,7 +1241,7 @@ IOStatus ZenFS::OpenWritableFile(const std::string& filename,
         new ZonedWritableFile(zbd_, !file_opts.use_direct_writes, zoneFile));
   }
 
-  if (resetIOZones) s = zbd_->ResetUnusedIOZones();
+  if (resetIOZones) s = zbd_->ResetUnusedIOZones(true);
 
   return s;
 }
@@ -1232,7 +1261,7 @@ IOStatus ZenFS::DeleteFile(const std::string& fname, const IOOptions& options,
   files_mtx_.lock();
   s = DeleteFileNoLock(fname, options, dbg);
   files_mtx_.unlock();
-  if (s.ok()) s = zbd_->ResetUnusedIOZones();
+  if (s.ok()) s = zbd_->ResetUnusedIOZones(true);
   zbd_->LogZoneStats();
 
   return s;
@@ -1400,7 +1429,7 @@ IOStatus ZenFS::RenameFile(const std::string& source_path,
     std::lock_guard<std::mutex> lock(files_mtx_);
     s = RenameFileNoLock(source_path, dest_path, options, dbg);
   }
-  if (s.ok()) s = zbd_->ResetUnusedIOZones();
+  if (s.ok()) s = zbd_->ResetUnusedIOZones(true);
   return s;
 }
 
@@ -1836,7 +1865,49 @@ Status ZenFS::Mount(bool readonly) {
 
   LogFiles();
 
+  test_start_time_ = std::chrono::steady_clock::now();
+  test_start_time_set_ = true;
+
   return Status::OK();
+}
+
+double ZenFS::TestElapsedSeconds() const {
+  if (!test_start_time_set_) return 0.0;
+  auto now = std::chrono::steady_clock::now();
+  auto elapsed =
+      std::chrono::duration_cast<std::chrono::milliseconds>(now - test_start_time_);
+  return elapsed.count() / 1000.0;
+}
+
+void ZenFS::LogZeroValidReset(uint64_t zone_id) {
+  std::lock_guard<std::mutex> lock(ProphetTraceMutex());
+  fprintf(stdout,
+          "PROPHET_RESET time_s=%.3f zone_id=%lu used_bytes=0 migrate_bytes=0\n",
+          TestElapsedSeconds(), (unsigned long)zone_id);
+}
+
+void ZenFS::LogProphetGC(uint64_t gc_bytes_before, size_t zones) {
+  uint64_t migrate_bytes = zbd_->GetGCBytesWritten() - gc_bytes_before;
+  {
+    std::lock_guard<std::mutex> lock(ProphetTraceMutex());
+    double time_s = TestElapsedSeconds();
+    for (const auto& zone_mig : gc_zone_migrate_bytes_) {
+      uint64_t zone_id = 0;
+      auto id_it = gc_zone_id_by_start_.find(zone_mig.first);
+      if (id_it != gc_zone_id_by_start_.end()) zone_id = id_it->second;
+      fprintf(stdout,
+              "PROPHET_GC_ZONE time_s=%.3f gc_id=%lu zone_id=%lu migrate_bytes=%lu\n",
+              time_s, (unsigned long)gc_operation_count_,
+              (unsigned long)zone_id, (unsigned long)zone_mig.second);
+    }
+    fprintf(stdout,
+            "PROPHET_GC time_s=%.3f gc_id=%lu zones=%zu migrate_bytes=%lu\n",
+            time_s, (unsigned long)gc_operation_count_, zones,
+            (unsigned long)migrate_bytes);
+  }
+  gc_zone_migrate_active_ = false;
+  gc_zone_migrate_bytes_.clear();
+  gc_zone_id_by_start_.clear();
 }
 
 Status ZenFS::MkFS(std::string aux_fs_p, uint32_t finish_threshold,
@@ -2202,6 +2273,7 @@ IOStatus ZenFS::MigrateFileExtents(
       Info(logger_, "Migrate extent not found, ext_start: %lu", ext->start_);
       continue;
     }
+    uint64_t source_zone_start = (*it)->zone_start;
 
     Zone* target_zone = nullptr;
 
@@ -2224,6 +2296,7 @@ IOStatus ZenFS::MigrateFileExtents(
     }
 
     uint64_t target_start = target_zone->wp_;
+    uint64_t migrated_bytes = 0;
     if (zfile->IsSparse()) {
       // For buffered write, ZenFS use inlined metadata for extents and each
       // extent has a SPARSE_HEADER_SIZE.
@@ -2231,10 +2304,18 @@ IOStatus ZenFS::MigrateFileExtents(
       zfile->MigrateData(ext->start_ - ZoneFile::SPARSE_HEADER_SIZE,
                          ext->length_ + ZoneFile::SPARSE_HEADER_SIZE,
                          target_zone);
-      zbd_->AddGCBytesWritten(ext->length_ + ZoneFile::SPARSE_HEADER_SIZE);
+      migrated_bytes = ext->length_ + ZoneFile::SPARSE_HEADER_SIZE;
+      zbd_->AddGCBytesWritten(migrated_bytes);
     } else {
       zfile->MigrateData(ext->start_, ext->length_, target_zone);
-      zbd_->AddGCBytesWritten(ext->length_);
+      migrated_bytes = ext->length_;
+      zbd_->AddGCBytesWritten(migrated_bytes);
+    }
+    if (gc_zone_migrate_active_) {
+      auto zone_it = gc_zone_migrate_bytes_.find(source_zone_start);
+      if (zone_it != gc_zone_migrate_bytes_.end()) {
+        zone_it->second += migrated_bytes;
+      }
     }
 
     // If the file doesn't exist, skip

@@ -41,7 +41,7 @@ const int ZoneNumber = 200;
 //gc with compensation: 1 1 3
 const int ENABLE_PRECOMPACTION = 1; 
 const double GC_THRESHOLD = 1;
-const int ENABLE_LIMIT_LEVEL = 0;
+const int ENABLE_LIMIT_LEVEL = 3;
 
 const int T = 100;
 
@@ -252,6 +252,7 @@ class ZonedBlockDevice {
   unsigned int max_nr_open_io_zones_;
 
   std::shared_ptr<ZenFSMetrics> metrics_;
+  class ZenFS* zenfs_ = nullptr;
 
   void EncodeJsonZone(std::ostream &json_stream,
                       const std::vector<Zone *> zones);
@@ -295,9 +296,11 @@ class ZonedBlockDevice {
   std::string GetFilename();
   uint32_t GetBlockSize();
 
-  IOStatus ResetUnusedIOZones();
+  // log_zero_valid_reset 为真时，记录有效数据已为 0、且不是迁移收尾的 Reset。
+  IOStatus ResetUnusedIOZones(bool log_zero_valid_reset = false);
   IOStatus MyResetUnusedIOZones();
   IOStatus ResetTartetUnusedIOZones(uint64_t id);
+  void SetZenFS(class ZenFS* zenfs) { zenfs_ = zenfs; }
   void LogZoneStats();
   void LogZoneUsage();
   void LogGarbageInfo();
@@ -329,6 +332,7 @@ class ZonedBlockDevice {
 
   void AddBytesWritten(uint64_t written) { bytes_written_ += written; };
   void AddGCBytesWritten(uint64_t written) { gc_bytes_written_ += written; };
+  uint64_t GetGCBytesWritten() { return gc_bytes_written_.load(); };
   void AddReadIOCount(uint64_t count = 1) { read_io_count_ += count; };
   void AddWriteIOCount(uint64_t count = 1) { write_io_count_ += count; };
   void AddMigratedDataSize(uint64_t size) { migrated_data_size_ += size; };
